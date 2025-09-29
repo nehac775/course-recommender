@@ -79,7 +79,6 @@ df["text"] = (df["Title"] + " " + df["Description"] + " " + df["Tags"]).str.lowe
 df["DiffNum"] = df["Difficulty"].map(difficulty_numeric)
 
 # ---------------- Sidebar (student inputs) ----------------
-# --- User inputs ---
 completed = st.sidebar.multiselect("Courses you’ve finished", df["CourseID"].tolist())
 interests = st.sidebar.text_input("What are you interested in next?", 
                                   placeholder="e.g. machine learning, web dev, data science")
@@ -93,14 +92,59 @@ major = st.sidebar.selectbox(
     ["Computer Science", "Data Science", "Engineering", "Math", "Other"]
 )
 
-# --- Run recommendations only when clicked ---
+# ---------------- Recommend ----------------
+def recommend(df: pd.DataFrame, taken_ids: List[str], interests_text: str,
+              preferred_diff: str, allow_adv: bool, k: int) -> pd.DataFrame:
+    """Core recommendation logic using TF-IDF + rules."""
+    user_doc = (interests_text or "").lower().strip()
+    boosted = " ".join([user_doc] * 3) if user_doc else ""
+    corpus = df["text"].tolist() + [boosted if boosted else ""]
+
+    vect = TfidfVectorizer(ngram_range=(1,2), stop_words="english", min_df=1)
+    X = vect.fit_transform(corpus)
+    user_vec = X[-1]
+    course_vecs = X[:-1]
+    sim = cosine_similarity(course_vecs, user_vec).ravel()
+
+    out = df.copy()
+    out["base_sim"] = sim
+
+    pref_num = difficulty_numeric(preferred_diff)
+    out["diff_penalty"] = 1 - 0.2 * np.abs(out["DiffNum"] - pref_num)
+
+    has_prereqs = ~out["Prereqs"].eq("")
+    met = out["Prereqs"].apply(lambda s: prereqs_met(s, set(taken_ids)))
+    out["prereq_penalty"] = np.where(~has_prereqs | met | allow_adv, 1.0, 0.85)
+
+    interest_tokens = {w.strip().lower() for w in user_doc.split(",") if w.strip()}
+    def tag_bonus(tag_str: str) -> float:
+        tags = {t.strip().lower() for t in tag_str.split(",") if t.strip()}
+        inter = len(tags & interest_tokens)
+        return min(0.05 * inter, 0.15)
+    out["tag_bonus"] = out["Tags"].apply(tag_bonus)
+
+    out["score"] = (out["base_sim"] * 0.75 + out["tag_bonus"]) * out["diff_penalty"] * out["prereq_penalty"]
+    out = out[~out["CourseID"].isin(taken_ids)]
+
+    def explain(row) -> str:
+        bits = []
+        if row["tag_bonus"] > 0: bits.append("matches your interests")
+        if row["diff_penalty"] < 1: bits.append("harder/easier than your preference")
+        if row["prereq_penalty"] < 1: bits.append("missing prereqs")
+        return ", ".join(bits) or "good overall match"
+
+    out["Why"] = out.apply(explain, axis=1)
+    out = out.sort_values("score", ascending=False).head(k)
+    return out[["CourseID","Title","Difficulty","Tags","Prereqs","score","Why"]]
+
+# ---------------- Run only when clicked ----------------
 if st.sidebar.button("Get Recommendations"):
     if not major or not interests:
         st.warning("⚠️ Please select a major and enter your interests first!")
     else:
-        recs = recommend_courses(
+        recs = recommend(
             df, completed, interests, preferred_level,
-            allow_advanced=allow_advanced, top_n=top_n
+            allow_adv=allow_advanced, k=top_n
         )
 
         st.subheader("📊 Recommended courses")
@@ -116,107 +160,8 @@ if st.sidebar.button("Get Recommendations"):
 
         # Download CSV
         csv = recs.to_csv(index=False).encode("utf-8")
-        st.download_button("Download Recommendations as CSV", csv, "recommendations.csv", "text/csv")
+        st.download_button("⬇️ Download recommendations (CSV)", csv, "recommendations.csv", "text/csv")
 
-
-# ---------------- Recommend ----------------
-def recommend(df: pd.DataFrame, taken_ids: List[str], interests_text: str,
-              preferred_diff: str, allow_adv: bool, k: int) -> pd.DataFrame:
-    # 1) base similarity using TF-IDF
-    # boosting: I duplicate the interests to nudge the vector (super hacky but worked better than weights)
-    user_doc = (interests_text or "").lower().strip()
-    boosted = " ".join([user_doc] * 3) if user_doc else ""
-    corpus = df["text"].tolist() + [boosted if boosted else ""]
-
-    vect = TfidfVectorizer(ngram_range=(1,2), stop_words="english", min_df=1)
-    X = vect.fit_transform(corpus)
-    user_vec = X[-1]
-    course_vecs = X[:-1]
-    sim = cosine_similarity(course_vecs, user_vec).ravel()
-
-    # 2) rule-based adjustments
-    out = df.copy()
-    out["base_sim"] = sim
-
-    # penalty if difficulty far from preference (not too harsh)
-    pref_num = difficulty_numeric(preferred_diff)
-    out["diff_penalty"] = 1 - 0.2 * np.abs(out["DiffNum"] - pref_num)
-
-    # prereq penalty (unless user allows advanced w/ missing prereqs)
-    has_prereqs = ~out["Prereqs"].eq("")
-    met = out["Prereqs"].apply(lambda s: prereqs_met(s, set(taken_ids)))
-    out["prereq_penalty"] = np.where(~has_prereqs | met | allow_adv, 1.0, 0.85)
-
-    # tiny tag overlap bonus (this is me trying to make “interests” matter more)
-    interest_tokens = {w.strip().lower() for w in user_doc.split(",") if w.strip()}
-    def tag_bonus(tag_str: str) -> float:
-        tags = {t.strip().lower() for t in tag_str.split(",") if t.strip()}
-        inter = len(tags & interest_tokens)
-        return min(0.05 * inter, 0.15)  # cap bonus
-    out["tag_bonus"] = out["Tags"].apply(tag_bonus)
-
-    # Final score (I experimented with weights; this felt balanced)
-    out["score"] = (out["base_sim"] * 0.75 + out["tag_bonus"]) * out["diff_penalty"] * out["prereq_penalty"]
-
-    # never recommend courses already completed
-    out = out[~out["CourseID"].isin(taken_ids)]
-
-    # friendly explanation column recruiters can read
-    def explain(row) -> str:
-        bits = []
-        if row["tag_bonus"] > 0: bits.append("matches your interests")
-        if row["diff_penalty"] < 1: bits.append("harder/easier than your preference")
-        if row["prereq_penalty"] < 1: bits.append("missing prereqs")
-        return ", ".join(bits) or "good overall match"
-
-    out["Why"] = out.apply(explain, axis=1)
-
-    # return top k
-    out = out.sort_values("score", ascending=False).head(k)
-    return out[["CourseID","Title","Difficulty","Tags","Prereqs","score","Why"]]
-
-recs = recommend(df, completed, interests, pref_diff, allow_advanced, n_recs)
-
-# ---------------- UI: show results ----------------
-st.subheader("Recommended courses")
-if recs.empty:
-    st.info("No recommendations yet. Try adding interests or unchecking some finished courses.")
-else:
-    st.dataframe(recs.style.format({"score": "{:.3f}"}), use_container_width=True)
-
-    # Chart 1: bar of scores
-    st.write("**Match score (higher is better)**")
-    bar = (
-        alt.Chart(recs.assign(score_round=recs["score"].round(3)))
-        .mark_bar()
-        .encode(
-            x=alt.X("score_round:Q", title="Score"),
-            y=alt.Y("Title:N", sort="-x", title=""),
-            color="Difficulty:N",
-            tooltip=["CourseID","Title","Difficulty","score_round","Why"]
-        )
-        .properties(height=300)
-    )
-    st.altair_chart(bar, use_container_width=True)
-
-    # Chart 2: difficulty vs score (a bit nerdy but I like it)
-    st.write("**Difficulty vs. score**")
-    scatter = (
-        alt.Chart(recs.assign(DiffNum=recs["Difficulty"].map(DIFF_MAP)))
-        .mark_circle(size=120)
-        .encode(
-            x=alt.X("DiffNum:Q", title="Difficulty (1=Beg, 2=Int, 3=Adv)", scale=alt.Scale(domain=[0.8,3.2])),
-            y=alt.Y("score:Q", title="Score"),
-            color="Difficulty:N",
-            tooltip=["CourseID","Title","Difficulty","score","Why"]
-        )
-        .properties(height=280)
-    )
-    st.altair_chart(scatter, use_container_width=True)
-
-    # Export
-    csv = recs.to_csv(index=False).encode("utf-8")
-    st.download_button("⬇️ Download recommendations (CSV)", csv, "course_recommendations.csv", "text/csv")
-
-# tiny footer note so reviewers see I thought about future work
+# footer
 st.caption("Note: I used TF-IDF + a few simple rules. Next step is collaborative filtering with real student histories.")
+
