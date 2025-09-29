@@ -79,28 +79,45 @@ df["text"] = (df["Title"] + " " + df["Description"] + " " + df["Tags"]).str.lowe
 df["DiffNum"] = df["Difficulty"].map(difficulty_numeric)
 
 # ---------------- Sidebar (student inputs) ----------------
-with st.sidebar:
-    st.header("Your profile")
-    completed = st.multiselect(
-        "Courses you've finished",
-        options=df["CourseID"].tolist(),
-        help="Pick from the list. If your school uses different IDs, you can still type interests below."
-    )
-    interests = st.text_area(
-        "What are you interested in next?",
-        placeholder="machine learning, web dev, data science, databases",
-        help="Keywords here steer the TF-IDF similarity. I weight them slightly."
-    )
+# --- User inputs ---
+completed = st.sidebar.multiselect("Courses you’ve finished", df["CourseID"].tolist())
+interests = st.sidebar.text_input("What are you interested in next?", 
+                                  placeholder="e.g. machine learning, web dev, data science")
+preferred_level = st.sidebar.select_slider("Preferred difficulty", ["Beginner", "Intermediate", "Advanced"])
+allow_advanced = st.sidebar.checkbox("Allow suggesting Advanced even if prereqs missing", value=False)
+top_n = st.sidebar.slider("How many recommendations?", min_value=3, max_value=10, value=5)
 
-    pref_diff = st.select_slider(
-        "Preferred difficulty",
-        options=["Beginner","Intermediate","Advanced"],
-        value="Intermediate",
-        help="I apply a small penalty if difficulty is far from this."
-    )
+# NEW: Select major
+major = st.sidebar.selectbox(
+    "Select your major",
+    ["Computer Science", "Data Science", "Engineering", "Math", "Other"]
+)
 
-    allow_advanced = st.checkbox("Allow suggesting Advanced even if prereqs missing", value=False)
-    n_recs = st.slider("How many recommendations?", 5, 15, 8)
+# --- Run recommendations only when clicked ---
+if st.sidebar.button("Get Recommendations"):
+    if not major or not interests:
+        st.warning("⚠️ Please select a major and enter your interests first!")
+    else:
+        recs = recommend_courses(
+            df, completed, interests, preferred_level,
+            allow_advanced=allow_advanced, top_n=top_n
+        )
+
+        st.subheader("📊 Recommended courses")
+        st.dataframe(recs)
+
+        st.subheader("📈 Match score (higher is better)")
+        chart = alt.Chart(recs).mark_bar().encode(
+            x="Title",
+            y="score",
+            color="Difficulty"
+        )
+        st.altair_chart(chart, use_container_width=True)
+
+        # Download CSV
+        csv = recs.to_csv(index=False).encode("utf-8")
+        st.download_button("Download Recommendations as CSV", csv, "recommendations.csv", "text/csv")
+
 
 # ---------------- Recommend ----------------
 def recommend(df: pd.DataFrame, taken_ids: List[str], interests_text: str,
