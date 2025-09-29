@@ -1,0 +1,12 @@
+CourseID,Title,Description,Difficulty,Tags,Prereqs
+CS101,Intro to Python,"Python syntax, data types, loops, functions",Beginner,"Programming,Data Science",
+CS201,Data Structures,"arrays, linked lists, stacks, queues, trees, graphs, complexity",Intermediate,"Programming,CS",CS101
+CS205,Web Development,"HTML, CSS, JavaScript, Flask basics, REST APIs",Intermediate,"Web Dev,Programming",CS101
+CS215,Intro to Data Science,"pandas, cleaning data, simple visualizations, basic ML intuition",Intermediate,"Data Science,Programming",CS101
+MATH210,Statistics,"probability, distributions, regression, hypothesis testing",Intermediate,"Math,Data Science",
+CS301,Machine Learning,"regression, classification, clustering, model evaluation",Advanced,"AI,Data Science","CS201, MATH210"
+CS315,Databases,"SQL, normalization, indexing, transactions, designing schemas",Intermediate,"Databases,Backend",CS201
+CS322,Operating Systems,"processes, threads, scheduling, memory, concurrency",Advanced,"Systems,CS",CS201
+CS330,Deep Learning,"neural networks, CNNs, RNNs, PyTorch, training tricks",Advanced,"AI,Data Science",CS301
+CS340,Cloud Computing,"containers, Docker, basic AWS services, deploy apps",Intermediate,"Cloud,DevOps",CS205
+CS360,Computer Networks,"packets, TCP/IP, routing, sockets, HTTP/HTTPS",Intermediate,"Networks,CS",CS201
